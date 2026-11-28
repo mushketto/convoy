@@ -1,240 +1,229 @@
-import { escapeHtml, statColor } from '../utils.js';
-import { store } from '../store.js';
+import { DEFAULT_SUPABASE_CONFIG, STORAGE_KEYS } from './config.js';
+import { showToast } from './utils.js';
 
-let activeSubTab = 'trailers';
-let activeAssetCat = 'all';
-let assetQuery = '';
-let hideCompleted = false;
+const ASSET_PREFIX = 'asset:';
+const ASSET_LOCAL_KEY = STORAGE_KEYS.vehicleAssets || 'e2_vehicle_assets_status_v1';
+const VALID_ASSET_STATUSES = new Set(['planned', 'modeling', 'uv', 'unity']);
 
-const STATUS_FLOW = ['planned', 'modeling', 'uv', 'unity'];
-const STATUS_META = {
-  planned:  { label: 'В плане',   cls: 'badge' },
-  modeling: { label: 'В Blender', cls: 'badge badge-accent' },
-  uv:       { label: 'UV / Мат.', cls: 'badge badge-cyan' },
-  unity:    { label: 'В Unity',   cls: 'badge badge-green' }
-};
-
-const fmt = n => Number(n).toLocaleString('ru-RU');
-
-const miniStat = (l, v) => `<div><div class="bar-label" style="font-size:0.74rem;"><span class="muted">${l}</span><span class="mono">${v}</span></div><div class="bar-track" style="height:6px;"><div class="bar-fill" style="width:${v}%;background:${statColor(v)};"></div></div></div>`;
-
-function buildAssetsContent(vehicleAssets) {
-  if (!vehicleAssets) {
-    return `<div class="card small muted">Файл <code>data/vehicle-assets.json</code> не загружен.</div>`;
+class AppStore {
+  constructor() {
+    this.config = this.loadConfig();
+    this.tasks = this.loadLocal(STORAGE_KEYS.tasks, {});
+    this.vehicleAssets = this.loadVehicleAssets();
+    this.presets = this.loadLocal(STORAGE_KEYS.presets, []);
+    this.client = null; this.channel = null; this.status = 'local';
+    this.listeners = new Set();
   }
+  subscribe(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
+  notify(reason = 'update') { this.listeners.forEach(fn => fn(this, reason)); }
+  loadLocal(key, fb) { try { const r = localStorage.getItem(key); return r ? JSON.parse(r) : fb; } catch { return fb; } }
+  saveLocal(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch {} }
 
-  const { meta, categories, assets } = vehicleAssets;
-
-  const stockAssets = assets.filter(a => !a.optional);
-  const stockMin = stockAssets.reduce((sum, a) => sum + a.trisMin * (a.countPerCar || 1), 0);
-  const stockMax = stockAssets.reduce((sum, a) => sum + a.trisMax * (a.countPerCar || 1), 0);
-  const budgetPct = meta.budgetMax ? Math.min(100, Math.round((stockMax / meta.budgetMax) * 100)) : 0;
-
-  const readyCount = assets.filter(a => store.getVehicleAsset(a.id).status === 'unity').length;
-  const inProgressCount = assets.filter(a => ['modeling', 'uv'].includes(store.getVehicleAsset(a.id).status)).length;
-  const donePct = assets.length ? Math.round((readyCount / assets.length) * 100) : 0;
-
-  const q = assetQuery.trim().toLowerCase();
-  const filtered = assets.filter(a => {
-    const isDone = store.getVehicleAsset(a.id).status === 'unity';
-    if (hideCompleted && isDone) return false;
-    if (activeAssetCat !== 'all' && a.category !== activeAssetCat) return false;
-    if (!q) return true;
-    const hay = [
-      a.name, a.blenderName, a.parentSocket,
-      ...(a.providesSockets || []),
-      ...(a.materials || []),
-      a.blenderNotes
-    ].join(' ').toLowerCase();
-    return hay.includes(q);
-  });
-
-  const catName = Object.fromEntries(categories.map(c => [c.id, c.name]));
-
-  const cardsHtml = filtered.length
-    ? `<div class="grid-2">${filtered.map(a => {
-        const state = store.getVehicleAsset(a.id);
-        const st = state.status || 'planned';
-        const isDone = st === 'unity';
-        const stInfo = STATUS_META[st] || STATUS_META.planned;
-        const mult = a.countPerCar > 1 ? ` ×${a.countPerCar}` : '';
-        const socketsOut = a.providesSockets?.length ? a.providesSockets.join(', ') : '—';
-        const cardStyle = isDone ? 'border-color:var(--green);opacity:0.78;' : '';
-        const titleStyle = isDone ? 'text-decoration:line-through;opacity:0.85;' : '';
-        const updatedMeta = state.updatedBy ? ` · обновил: ${escapeHtml(state.updatedBy)}` : '';
-
-        return `
-          <div class="card" style="${cardStyle}">
-            <div class="flex-between mb-1" style="align-items:flex-start;gap:0.6rem;">
-              <label style="display:flex;align-items:flex-start;gap:0.6rem;cursor:pointer;flex:1;">
-                <input
-                  type="checkbox"
-                  data-asset-check="${escapeHtml(a.id)}"
-                  ${isDone ? 'checked' : ''}
-                  style="width:18px;height:18px;margin-top:2px;accent-color:var(--green);cursor:pointer;flex-shrink:0;"
-                />
-                <div>
-                  <h4 style="${titleStyle}">${escapeHtml(a.name)}</h4>
-                  <div class="mono small muted">${escapeHtml(a.blenderName)}${updatedMeta}</div>
-                </div>
-              </label>
-              <button class="${stInfo.cls}" data-asset-status="${escapeHtml(a.id)}" title="Клик — переключить этап" style="cursor:pointer;border:none;flex-shrink:0;">
-                ${escapeHtml(stInfo.label)}
-              </button>
-            </div>
-            <div class="flex-gap mb-1" style="flex-wrap:wrap;">
-              <span class="badge">${escapeHtml(catName[a.category] || a.category)}</span>
-              <span class="badge badge-cyan">${escapeHtml(a.dimensions)}</span>
-              <span class="badge">${fmt(a.trisMin)}–${fmt(a.trisMax)} tris${mult}</span>
-              ${a.removable ? '<span class="badge badge-green">Съёмный</span>' : '<span class="badge">База</span>'}
-              ${a.optional ? '<span class="badge badge-accent">Тюнинг / Обвес</span>' : ''}
-            </div>
-            <div class="small mb-1"><strong>Origin (Pivot):</strong> ${escapeHtml(a.pivot)}</div>
-            <div class="small mono muted mb-1">
-              Сокет: ${escapeHtml(a.parentSocket)} · Даёт: ${escapeHtml(socketsOut)}
-            </div>
-            <div class="small mb-1"><strong>Модификаторы:</strong> <span class="mono">${escapeHtml(a.modifiers)}</span></div>
-            <div class="small mb-1"><strong>Материалы:</strong> <span class="mono muted">${escapeHtml((a.materials || []).join(', '))}</span></div>
-            <p class="small muted" style="border-top:1px solid var(--border);padding-top:0.5rem;margin-top:0.5rem;">
-              <strong>ТЗ для Blender:</strong> ${escapeHtml(a.blenderNotes)}
-            </p>
-          </div>`;
-      }).join('')}</div>`
-    : `<div class="card small muted">По текущему фильтру ассетов нет.</div>`;
-
-  return `
-    <div class="card mb-1">
-      <div class="flex-between mb-1" style="flex-wrap:wrap;gap:0.5rem;">
-        <div>
-          <strong>Эталон: ${escapeHtml(meta.referenceVehicle)}</strong>
-          <div class="small muted">${escapeHtml(meta.dimensionsText)}</div>
-        </div>
-        <div class="flex-gap">
-          <span class="badge badge-green">Готово: ${readyCount}/${assets.length} (${donePct}%)</span>
-          <span class="badge badge-accent">В работе: ${inProgressCount}</span>
-        </div>
-      </div>
-
-      <div class="bar-label small">
-        <span class="muted">Прогресс готовности 3D-ассетов</span>
-        <span class="mono">${readyCount} / ${assets.length} (${donePct}%)</span>
-      </div>
-      <div class="bar-track mb-1" style="height:8px;">
-        <div class="bar-fill" style="width:${donePct}%;background:var(--green);"></div>
-      </div>
-
-      <div class="bar-label small">
-        <span class="muted">Бюджет стоковой сборки (с 5 колёсами и салоном)</span>
-        <span class="mono">${fmt(stockMin)}–${fmt(stockMax)} / ${fmt(meta.budgetMax)} tris (${budgetPct}%)</span>
-      </div>
-      <div class="bar-track mb-1" style="height:8px;">
-        <div class="bar-fill" style="width:${budgetPct}%;background:${budgetPct <= 100 ? 'var(--cyan)' : 'var(--accent)'};"></div>
-      </div>
-
-      <div class="small mono muted mb-1">Экспорт: ${escapeHtml(meta.exportPreset)}</div>
-      <div class="flex-gap" style="flex-wrap:wrap;">
-        <span class="small muted">Пул материалов (SRP Batcher):</span>
-        ${meta.sharedMaterials.map(m => `<span class="badge mono">${escapeHtml(m)}</span>`).join('')}
-      </div>
-    </div>
-
-    <div class="flex-between mb-1" style="flex-wrap:wrap;gap:0.6rem;">
-      <div class="pill-group" style="flex-wrap:wrap;">
-        <button class="pill ${activeAssetCat === 'all' ? 'active' : ''}" data-acat="all">Все (${assets.length})</button>
-        ${categories.map(c => {
-          const cnt = assets.filter(a => a.category === c.id).length;
-          return `<button class="pill ${activeAssetCat === c.id ? 'active' : ''}" data-acat="${escapeHtml(c.id)}">${escapeHtml(c.name)} (${cnt})</button>`;
-        }).join('')}
-      </div>
-      <div class="flex-gap" style="align-items:center;flex-wrap:wrap;">
-        <label class="small" style="display:flex;align-items:center;gap:0.4rem;cursor:pointer;white-space:nowrap;">
-          <input type="checkbox" id="vehicle-asset-hide-done" ${hideCompleted ? 'checked' : ''} style="accent-color:var(--green);cursor:pointer;" />
-          <span>Скрыть готовые</span>
-        </label>
-        <input type="text" id="vehicle-asset-search" value="${escapeHtml(assetQuery)}" placeholder="Фильтр по названию, сокету..." style="max-width:260px;" />
-      </div>
-    </div>
-
-    <div id="vehicle-assets-grid">${cardsHtml}</div>
-  `;
-}
-
-export function renderVehiclesBlock(container, data) {
-  const { gdd, vehicleAssets } = data;
-  const assetsCount = vehicleAssets?.assets?.length || 0;
-
-  let content = '';
-  if (activeSubTab === 'trailers') {
-    content = `<div class="grid-2">${gdd.trailers.map(t => `<div class="card"><div class="flex-between mb-1"><h4>${escapeHtml(t.name)}</h4><span class="badge badge-accent">${escapeHtml(t.tag)}</span></div><div class="flex-gap mb-1"><span class="badge">Масса: ${escapeHtml(t.mass)}</span><span class="badge badge-cyan">Проходимость: ${escapeHtml(t.mobility)}</span></div><div class="small mono muted mb-1">Large_Station=${t.slots.Large_Station} | Medium_Rack=${t.slots.Medium_Rack} | Vehicle_Dock=${t.slots.Vehicle_Dock}</div><p class="small"><strong>Плюсы:</strong> ${escapeHtml(t.pros)}</p><p class="small muted"><strong>Компромисс:</strong> ${escapeHtml(t.cons)}</p><div class="small" style="color:var(--green);"><strong>Где найти:</strong> ${escapeHtml(t.obtain)}</div></div>`).join('')}</div>`;
-  } else if (activeSubTab === 'chassis') {
-    content = `<div class="grid-2">${gdd.chassis.map(c => `<div class="card"><div class="flex-between mb-1"><h4>${escapeHtml(c.name)}</h4><span class="badge badge-cyan">${escapeHtml(c.tag)}</span></div><div class="small muted mb-1">${escapeHtml(c.where)} · Лимит груза: <strong>${c.cargoMaxKg} кг</strong></div><div class="grid-2 mt-1 mb-1">${miniStat('Проходимость', c.stats.pass)}${miniStat('Устойчивость', c.stats.stab)}${miniStat('Охлаждение', c.stats.cool)}${miniStat('Стойкость ЭМИ', c.stats.emp)}</div><p class="small"><strong>Сильные стороны:</strong> ${escapeHtml(c.pros)}</p><p class="small muted"><strong>Ограничения:</strong> ${escapeHtml(c.cons)}</p></div>`).join('')}</div>`;
-  } else {
-    content = buildAssetsContent(vehicleAssets);
-  }
-
-  container.innerHTML = `
-    <div class="block-stack">
-      <section class="block">
-        <div class="block-header">
-          <div><div class="section-kicker">Блок 04 // База и автопарк</div><h2>Техника, прицепы и 3D-ассеты</h2></div>
-          <div class="pill-group">
-            <button class="pill ${activeSubTab === 'trailers' ? 'active' : ''}" data-vtab="trailers">Прицепы базы (${gdd.trailers.length})</button>
-            <button class="pill ${activeSubTab === 'chassis' ? 'active' : ''}" data-vtab="chassis">Кузова разведчиков (${gdd.chassis.length})</button>
-            <button class="pill ${activeSubTab === 'assets' ? 'active' : ''}" data-vtab="assets">3D-ассеты (${assetsCount})</button>
-          </div>
-        </div>${content}
-      </section>
-      <section class="block">
-        <div class="block-header">
-          <div><div class="section-kicker">Блок 05 // Тактильный переезд</div><h3>Перенос модулей между прицепами (BaseModule → InteriorSlot)</h3></div>
-          <span class="badge badge-green">Без потери лута</span>
-        </div>
-        <div class="grid-2">${gdd.migrationSteps.map((s, i) => `<div class="card"><div class="mono small" style="color:var(--accent);">ШАГ 0${i + 1}</div><div class="small mt-1">${escapeHtml(s)}</div></div>`).join('')}</div>
-      </section>
-    </div>`;
-
-  container.querySelectorAll('[data-vtab]').forEach(b =>
-    b.addEventListener('click', () => { activeSubTab = b.dataset.vtab; renderVehiclesBlock(container, data); })
-  );
-
-  container.querySelectorAll('[data-acat]').forEach(b =>
-    b.addEventListener('click', () => { activeAssetCat = b.dataset.acat; renderVehiclesBlock(container, data); })
-  );
-
-  container.querySelectorAll('[data-asset-check]').forEach(cb =>
-    cb.addEventListener('change', () => {
-      store.setVehicleAsset(cb.dataset.assetCheck, cb.checked ? 'unity' : 'planned');
-    })
-  );
-
-  container.querySelectorAll('[data-asset-status]').forEach(b =>
-    b.addEventListener('click', () => {
-      const id = b.dataset.assetStatus;
-      const current = store.getVehicleAsset(id).status || 'planned';
-      const next = STATUS_FLOW[(STATUS_FLOW.indexOf(current) + 1) % STATUS_FLOW.length];
-      store.setVehicleAsset(id, next);
-    })
-  );
-
-  const hideDoneCb = container.querySelector('#vehicle-asset-hide-done');
-  if (hideDoneCb) {
-    hideDoneCb.addEventListener('change', e => {
-      hideCompleted = e.target.checked;
-      renderVehiclesBlock(container, data);
-    });
-  }
-
-  const searchInput = container.querySelector('#vehicle-asset-search');
-  if (searchInput) {
-    searchInput.addEventListener('input', e => {
-      assetQuery = e.target.value;
-      const pos = e.target.selectionStart;
-      renderVehiclesBlock(container, data);
-      const nextInput = container.querySelector('#vehicle-asset-search');
-      if (nextInput) {
-        nextInput.focus();
-        nextInput.setSelectionRange(pos, pos);
+  loadVehicleAssets() {
+    const raw = this.loadLocal(ASSET_LOCAL_KEY, {});
+    const out = {};
+    Object.entries(raw || {}).forEach(([id, val]) => {
+      if (typeof val === 'string') {
+        out[id] = { status: VALID_ASSET_STATUSES.has(val) ? val : 'planned', updatedBy: '', updatedAt: '' };
+      } else if (val && typeof val === 'object') {
+        const st = VALID_ASSET_STATUSES.has(val.status) ? val.status : (val.done ? 'unity' : 'planned');
+        out[id] = { status: st, updatedBy: val.updatedBy || '', updatedAt: val.updatedAt || '' };
       }
     });
+    return out;
+  }
+
+  applyTaskRow(r) {
+    if (!r || !r.task_id) return;
+    if (r.task_id.startsWith(ASSET_PREFIX)) {
+      const assetId = r.task_id.slice(ASSET_PREFIX.length);
+      const status = VALID_ASSET_STATUSES.has(r.note) ? r.note : (r.done ? 'unity' : 'planned');
+      this.vehicleAssets[assetId] = { status, updatedBy: r.updated_by || '', updatedAt: r.updated_at || '' };
+    } else {
+      this.tasks[r.task_id] = { done: r.done, note: r.note || '', updatedBy: r.updated_by || '', updatedAt: r.updated_at };
+    }
+  }
+
+  loadConfig() {
+    const s = this.loadLocal(STORAGE_KEYS.config, {});
+    return {
+      url: s.url || DEFAULT_SUPABASE_CONFIG.url || '',
+      anonKey: s.anonKey || DEFAULT_SUPABASE_CONFIG.anonKey || '',
+      workspaceId: s.workspaceId || DEFAULT_SUPABASE_CONFIG.workspaceId || 'expedition-2-main',
+      callsign: s.callsign || DEFAULT_SUPABASE_CONFIG.callsign || 'Engineer'
+    };
+  }
+  saveConfig(next) {
+    this.config = { ...this.config, ...next };
+    this.saveLocal(STORAGE_KEYS.config, this.config);
+    return this.initSupabase();
+  }
+  applySnapshotFromUrl() {
+    const snap = new URLSearchParams(window.location.search).get('snap');
+    if (!snap) return;
+    try {
+      const dec = JSON.parse(decodeURIComponent(escape(atob(snap))));
+      if (Array.isArray(dec.done)) {
+        dec.done.forEach(id => { this.tasks[id] = { ...(this.tasks[id] || { note: '' }), done: true }; });
+        this.saveLocal(STORAGE_KEYS.tasks, this.tasks);
+        showToast(`Загружен снимок прогресса (${dec.done.length} задач)`);
+      }
+    } catch {}
+  }
+  createSnapshotUrl() {
+    const done = Object.entries(this.tasks).filter(([, v]) => v && v.done).map(([k]) => k);
+    const url = new URL(window.location.href);
+    url.searchParams.set('snap', btoa(unescape(encodeURIComponent(JSON.stringify({ done })))));
+    return url.toString();
+  }
+  getTask(id) { return this.tasks[id] || { done: false, note: '', updatedBy: '' }; }
+  getVehicleAsset(id) { return this.vehicleAssets[id] || { status: 'planned', updatedBy: '', updatedAt: '' }; }
+
+  async setTask(taskId, patch) {
+    const prev = this.getTask(taskId);
+    const next = {
+      done: patch.done !== undefined ? patch.done : prev.done,
+      note: patch.note !== undefined ? patch.note : prev.note,
+      updatedBy: this.config.callsign || 'Engineer',
+      updatedAt: new Date().toISOString()
+    };
+    this.tasks[taskId] = next;
+    this.saveLocal(STORAGE_KEYS.tasks, this.tasks);
+    this.notify((patch.note !== undefined && patch.done === undefined) ? 'note-local' : 'task-local');
+
+    if (this.client && this.status === 'online') {
+      const { error } = await this.client.from('gdd_tasks').upsert({
+        workspace_id: this.config.workspaceId, task_id: taskId,
+        done: next.done, note: next.note, updated_by: next.updatedBy, updated_at: next.updatedAt
+      }, { onConflict: 'workspace_id,task_id' });
+      if (error) showToast('Ошибка записи в Supabase (сохранено локально)');
+    }
+  }
+
+  async setVehicleAsset(assetId, status) {
+    const safeStatus = VALID_ASSET_STATUSES.has(status) ? status : 'planned';
+    const next = {
+      status: safeStatus,
+      updatedBy: this.config.callsign || 'Engineer',
+      updatedAt: new Date().toISOString()
+    };
+    this.vehicleAssets[assetId] = next;
+    this.saveLocal(ASSET_LOCAL_KEY, this.vehicleAssets);
+    this.notify('vehicle-asset-local');
+
+    if (this.client && this.status === 'online') {
+      const { error } = await this.client.from('gdd_tasks').upsert({
+        workspace_id: this.config.workspaceId,
+        task_id: `${ASSET_PREFIX}${assetId}`,
+        done: safeStatus === 'unity',
+        note: safeStatus,
+        updated_by: next.updatedBy,
+        updated_at: next.updatedAt
+      }, { onConflict: 'workspace_id,task_id' });
+      if (error) showToast('Ошибка записи ассета в Supabase (сохранено локально)');
+    }
+  }
+
+  async addPreset(category, name, payload) {
+    const item = {
+      id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())),
+      category, name: name.trim() || 'Пресет', payload,
+      created_by: this.config.callsign || 'Engineer', created_at: new Date().toISOString()
+    };
+    this.presets = [item, ...this.presets].slice(0, 30);
+    this.saveLocal(STORAGE_KEYS.presets, this.presets);
+    this.notify();
+
+    if (this.client && this.status === 'online') {
+      const { error } = await this.client.from('gdd_presets').insert({
+        id: item.id, workspace_id: this.config.workspaceId,
+        name: item.name, category: item.category, payload: item.payload, created_by: item.created_by
+      });
+      showToast(error ? 'Пресет сохранён локально (ошибка Supabase)' : 'Пресет синхронизирован в Supabase');
+    } else showToast('Пресет сохранён локально');
+  }
+
+  async pushAllLocalToCloud() {
+    if (!this.client || this.status !== 'online') return showToast('Сначала подключите Supabase');
+    const now = new Date().toISOString();
+    const callsign = this.config.callsign || 'Engineer';
+
+    const taskRows = Object.entries(this.tasks).map(([taskId, v]) => ({
+      workspace_id: this.config.workspaceId, task_id: taskId,
+      done: !!v.done, note: v.note || '', updated_by: callsign, updated_at: now
+    }));
+    const assetRows = Object.entries(this.vehicleAssets).map(([assetId, v]) => ({
+      workspace_id: this.config.workspaceId, task_id: `${ASSET_PREFIX}${assetId}`,
+      done: v.status === 'unity', note: v.status || 'planned', updated_by: callsign, updated_at: now
+    }));
+
+    const rows = [...taskRows, ...assetRows];
+    if (rows.length) {
+      const { error } = await this.client.from('gdd_tasks').upsert(rows, { onConflict: 'workspace_id,task_id' });
+      if (error) return showToast('Ошибка выгрузки данных');
+    }
+    showToast(`Выгружено в Supabase: задач ${taskRows.length}, ассетов ${assetRows.length}`);
+  }
+
+  exportBackupJson() {
+    return JSON.stringify({
+      version: 3,
+      exportedAt: new Date().toISOString(),
+      workspaceId: this.config.workspaceId,
+      tasks: this.tasks,
+      vehicleAssets: this.vehicleAssets,
+      presets: this.presets
+    }, null, 2);
+  }
+  importBackupJson(raw) {
+    const data = JSON.parse(raw);
+    if (data.tasks) { this.tasks = { ...this.tasks, ...data.tasks }; this.saveLocal(STORAGE_KEYS.tasks, this.tasks); }
+    if (data.vehicleAssets) {
+      this.vehicleAssets = { ...this.vehicleAssets, ...data.vehicleAssets };
+      this.saveLocal(ASSET_LOCAL_KEY, this.vehicleAssets);
+    }
+    if (Array.isArray(data.presets)) { this.presets = data.presets; this.saveLocal(STORAGE_KEYS.presets, this.presets); }
+    this.notify(); showToast('Бэкап импортирован');
+  }
+
+  async initSupabase() {
+    if (this.channel && this.client) { await this.client.removeChannel(this.channel); this.channel = null; }
+    if (!this.config.url || !this.config.anonKey || !window.supabase) {
+      this.client = null; this.status = 'local'; this.notify(); return false;
+    }
+    try {
+      this.client = window.supabase.createClient(this.config.url, this.config.anonKey);
+      const ws = this.config.workspaceId || 'expedition-2-main';
+      const [tRes, pRes] = await Promise.all([
+        this.client.from('gdd_tasks').select('*').eq('workspace_id', ws),
+        this.client.from('gdd_presets').select('*').eq('workspace_id', ws).order('created_at', { ascending: false }).limit(30)
+      ]);
+      if (tRes.error) throw tRes.error;
+      if (pRes.error) throw pRes.error;
+      (tRes.data || []).forEach(r => this.applyTaskRow(r));
+      this.saveLocal(STORAGE_KEYS.tasks, this.tasks);
+      this.saveLocal(ASSET_LOCAL_KEY, this.vehicleAssets);
+      if (Array.isArray(pRes.data)) { this.presets = pRes.data; this.saveLocal(STORAGE_KEYS.presets, this.presets); }
+
+      this.channel = this.client.channel(`gdd_ws_${ws}`)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'gdd_tasks', filter: `workspace_id=eq.${ws}` }, p => {
+          const r = p.new; if (!r) return;
+          this.applyTaskRow(r);
+          if (r.task_id.startsWith(ASSET_PREFIX)) this.saveLocal(ASSET_LOCAL_KEY, this.vehicleAssets);
+          else this.saveLocal(STORAGE_KEYS.tasks, this.tasks);
+          this.notify();
+        })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'gdd_presets', filter: `workspace_id=eq.${ws}` }, async () => {
+          const { data } = await this.client.from('gdd_presets').select('*').eq('workspace_id', ws).order('created_at', { ascending: false }).limit(30);
+          if (data) { this.presets = data; this.saveLocal(STORAGE_KEYS.presets, this.presets); this.notify(); }
+        }).subscribe();
+
+      this.status = 'online'; this.notify(); return true;
+    } catch (err) {
+      console.error('Supabase init failed:', err);
+      this.status = 'error'; this.notify(); return false;
+    }
   }
 }
+
+export const store = new AppStore();

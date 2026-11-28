@@ -63,8 +63,8 @@ async function bootstrap() {
   store.subscribe((_s, reason) => {
     renderStatusBadge();
     if (reason === 'note-local') return;
-    if (document.activeElement && document.activeElement.matches('[data-note-input]')) return;
-    if (['roadmap', 'craft', 'anomalies'].includes(currentRoute)) renderCurrentBlock();
+    if (document.activeElement && document.activeElement.matches('[data-note-input], #vehicle-asset-search')) return;
+    if (['roadmap', 'craft', 'anomalies', 'vehicles'].includes(currentRoute)) renderCurrentBlock();
   });
 
   initModals({ getData: () => appData, navigateTo });

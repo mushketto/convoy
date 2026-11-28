@@ -1,11 +1,11 @@
 import { escapeHtml, statColor } from '../utils.js';
+import { store } from '../store.js';
 
 let activeSubTab = 'trailers';
 let activeAssetCat = 'all';
 let assetQuery = '';
 let hideCompleted = false;
 
-const ASSET_STORAGE_KEY = 'e2_vehicle_assets_status_v1';
 const STATUS_FLOW = ['planned', 'modeling', 'uv', 'unity'];
 const STATUS_META = {
   planned:  { label: 'В плане',   cls: 'badge' },
@@ -13,17 +13,6 @@ const STATUS_META = {
   uv:       { label: 'UV / Мат.', cls: 'badge badge-cyan' },
   unity:    { label: 'В Unity',   cls: 'badge badge-green' }
 };
-
-function loadStatuses() {
-  try { return JSON.parse(localStorage.getItem(ASSET_STORAGE_KEY) || '{}'); }
-  catch { return {}; }
-}
-
-function saveStatus(id, status) {
-  const map = loadStatuses();
-  map[id] = status;
-  localStorage.setItem(ASSET_STORAGE_KEY, JSON.stringify(map));
-}
 
 const fmt = n => Number(n).toLocaleString('ru-RU');
 
@@ -34,7 +23,6 @@ function buildAssetsContent(vehicleAssets) {
     return `<div class="card small muted">Файл <code>data/vehicle-assets.json</code> не загружен.</div>`;
   }
 
-  const statuses = loadStatuses();
   const { meta, categories, assets } = vehicleAssets;
 
   const stockAssets = assets.filter(a => !a.optional);
@@ -42,13 +30,13 @@ function buildAssetsContent(vehicleAssets) {
   const stockMax = stockAssets.reduce((sum, a) => sum + a.trisMax * (a.countPerCar || 1), 0);
   const budgetPct = meta.budgetMax ? Math.min(100, Math.round((stockMax / meta.budgetMax) * 100)) : 0;
 
-  const readyCount = assets.filter(a => (statuses[a.id] || 'planned') === 'unity').length;
-  const inProgressCount = assets.filter(a => ['modeling', 'uv'].includes(statuses[a.id])).length;
+  const readyCount = assets.filter(a => store.getVehicleAsset(a.id).status === 'unity').length;
+  const inProgressCount = assets.filter(a => ['modeling', 'uv'].includes(store.getVehicleAsset(a.id).status)).length;
   const donePct = assets.length ? Math.round((readyCount / assets.length) * 100) : 0;
 
   const q = assetQuery.trim().toLowerCase();
   const filtered = assets.filter(a => {
-    const isDone = (statuses[a.id] || 'planned') === 'unity';
+    const isDone = store.getVehicleAsset(a.id).status === 'unity';
     if (hideCompleted && isDone) return false;
     if (activeAssetCat !== 'all' && a.category !== activeAssetCat) return false;
     if (!q) return true;
@@ -65,13 +53,15 @@ function buildAssetsContent(vehicleAssets) {
 
   const cardsHtml = filtered.length
     ? `<div class="grid-2">${filtered.map(a => {
-        const st = statuses[a.id] || 'planned';
+        const state = store.getVehicleAsset(a.id);
+        const st = state.status || 'planned';
         const isDone = st === 'unity';
         const stInfo = STATUS_META[st] || STATUS_META.planned;
         const mult = a.countPerCar > 1 ? ` ×${a.countPerCar}` : '';
         const socketsOut = a.providesSockets?.length ? a.providesSockets.join(', ') : '—';
         const cardStyle = isDone ? 'border-color:var(--green);opacity:0.78;' : '';
         const titleStyle = isDone ? 'text-decoration:line-through;opacity:0.85;' : '';
+        const updatedMeta = state.updatedBy ? ` · обновил: ${escapeHtml(state.updatedBy)}` : '';
 
         return `
           <div class="card" style="${cardStyle}">
@@ -85,7 +75,7 @@ function buildAssetsContent(vehicleAssets) {
                 />
                 <div>
                   <h4 style="${titleStyle}">${escapeHtml(a.name)}</h4>
-                  <div class="mono small muted">${escapeHtml(a.blenderName)}</div>
+                  <div class="mono small muted">${escapeHtml(a.blenderName)}${updatedMeta}</div>
                 </div>
               </label>
               <button class="${stInfo.cls}" data-asset-status="${escapeHtml(a.id)}" title="Клик — переключить этап" style="cursor:pointer;border:none;flex-shrink:0;">
@@ -213,19 +203,16 @@ export function renderVehiclesBlock(container, data) {
 
   container.querySelectorAll('[data-asset-check]').forEach(cb =>
     cb.addEventListener('change', () => {
-      const id = cb.dataset.assetCheck;
-      saveStatus(id, cb.checked ? 'unity' : 'planned');
-      renderVehiclesBlock(container, data);
+      store.setVehicleAsset(cb.dataset.assetCheck, cb.checked ? 'unity' : 'planned');
     })
   );
 
   container.querySelectorAll('[data-asset-status]').forEach(b =>
     b.addEventListener('click', () => {
       const id = b.dataset.assetStatus;
-      const current = loadStatuses()[id] || 'planned';
+      const current = store.getVehicleAsset(id).status || 'planned';
       const next = STATUS_FLOW[(STATUS_FLOW.indexOf(current) + 1) % STATUS_FLOW.length];
-      saveStatus(id, next);
-      renderVehiclesBlock(container, data);
+      store.setVehicleAsset(id, next);
     })
   );
 
