@@ -2,6 +2,7 @@ import { escapeHtml, statColor } from '../utils.js';
 import { store } from '../store.js';
 
 let activeSubTab = 'trailers';
+let activeVehicleId = 'w465';
 let activeAssetCat = 'all';
 let assetQuery = '';
 let hideCompleted = false;
@@ -18,25 +19,52 @@ const fmt = n => Number(n).toLocaleString('ru-RU');
 
 const miniStat = (l, v) => `<div><div class="bar-label" style="font-size:0.74rem;"><span class="muted">${l}</span><span class="mono">${v}</span></div><div class="bar-track" style="height:6px;"><div class="bar-fill" style="width:${v}%;background:${statColor(v)};"></div></div></div>`;
 
+function getVehiclesList(vehicleAssets) {
+  if (!vehicleAssets) return [];
+  if (Array.isArray(vehicleAssets.vehicles) && vehicleAssets.vehicles.length) {
+    return vehicleAssets.vehicles;
+  }
+  if (vehicleAssets.meta && Array.isArray(vehicleAssets.assets)) {
+    return [{
+      id: 'w465',
+      name: vehicleAssets.meta.referenceVehicle || 'G-Class W465',
+      shortName: 'G-Class W465',
+      ...vehicleAssets.meta,
+      categories: vehicleAssets.categories || [],
+      assets: vehicleAssets.assets
+    }];
+  }
+  return [];
+}
+
 function buildAssetsContent(vehicleAssets) {
-  if (!vehicleAssets) {
-    return `<div class="card small muted">Файл <code>data/vehicle-assets.json</code> не загружен.</div>`;
+  const vehicles = getVehiclesList(vehicleAssets);
+  if (!vehicles.length) {
+    return `<div class="card small muted">Файл <code>data/vehicle-assets.json</code> не загружен или пуст.</div>`;
   }
 
-  const { meta, categories, assets } = vehicleAssets;
+  const car = vehicles.find(v => v.id === activeVehicleId) || vehicles[0];
+  activeVehicleId = car.id;
+
+  const { categories = [], assets = [] } = car;
+  if (activeAssetCat !== 'all' && !categories.some(c => c.id === activeAssetCat)) {
+    activeAssetCat = 'all';
+  }
+
+  const keyFor = assetId => `${car.id}:${assetId}`;
 
   const stockAssets = assets.filter(a => !a.optional);
   const stockMin = stockAssets.reduce((sum, a) => sum + a.trisMin * (a.countPerCar || 1), 0);
   const stockMax = stockAssets.reduce((sum, a) => sum + a.trisMax * (a.countPerCar || 1), 0);
-  const budgetPct = meta.budgetMax ? Math.min(100, Math.round((stockMax / meta.budgetMax) * 100)) : 0;
+  const budgetPct = car.budgetMax ? Math.min(100, Math.round((stockMax / car.budgetMax) * 100)) : 0;
 
-  const readyCount = assets.filter(a => store.getVehicleAsset(a.id).status === 'unity').length;
-  const inProgressCount = assets.filter(a => ['modeling', 'uv'].includes(store.getVehicleAsset(a.id).status)).length;
+  const readyCount = assets.filter(a => store.getVehicleAsset(keyFor(a.id)).status === 'unity').length;
+  const inProgressCount = assets.filter(a => ['modeling', 'uv'].includes(store.getVehicleAsset(keyFor(a.id)).status)).length;
   const donePct = assets.length ? Math.round((readyCount / assets.length) * 100) : 0;
 
   const q = assetQuery.trim().toLowerCase();
   const filtered = assets.filter(a => {
-    const isDone = store.getVehicleAsset(a.id).status === 'unity';
+    const isDone = store.getVehicleAsset(keyFor(a.id)).status === 'unity';
     if (hideCompleted && isDone) return false;
     if (activeAssetCat !== 'all' && a.category !== activeAssetCat) return false;
     if (!q) return true;
@@ -51,9 +79,22 @@ function buildAssetsContent(vehicleAssets) {
 
   const catName = Object.fromEntries(categories.map(c => [c.id, c.name]));
 
+  const vehicleSelectorHtml = `
+    <div class="flex-between mb-1" style="flex-wrap:wrap;gap:0.6rem;">
+      <div class="pill-group" style="flex-wrap:wrap;">
+        ${vehicles.map(v => {
+          const vDone = (v.assets || []).filter(a => store.getVehicleAsset(`${v.id}:${a.id}`).status === 'unity').length;
+          const vTotal = (v.assets || []).length;
+          return `<button class="pill ${v.id === car.id ? 'active' : ''}" data-vcar="${escapeHtml(v.id)}">${escapeHtml(v.shortName || v.name)} (${vDone}/${vTotal})</button>`;
+        }).join('')}
+      </div>
+      <span class="small muted">Выбрано авто: <strong>${escapeHtml(car.name)}</strong></span>
+    </div>`;
+
   const cardsHtml = filtered.length
     ? `<div class="grid-2">${filtered.map(a => {
-        const state = store.getVehicleAsset(a.id);
+        const storeKey = keyFor(a.id);
+        const state = store.getVehicleAsset(storeKey);
         const st = state.status || 'planned';
         const isDone = st === 'unity';
         const stInfo = STATUS_META[st] || STATUS_META.planned;
@@ -69,7 +110,7 @@ function buildAssetsContent(vehicleAssets) {
               <label style="display:flex;align-items:flex-start;gap:0.6rem;cursor:pointer;flex:1;">
                 <input
                   type="checkbox"
-                  data-asset-check="${escapeHtml(a.id)}"
+                  data-asset-check="${escapeHtml(storeKey)}"
                   ${isDone ? 'checked' : ''}
                   style="width:18px;height:18px;margin-top:2px;accent-color:var(--green);cursor:pointer;flex-shrink:0;"
                 />
@@ -78,7 +119,7 @@ function buildAssetsContent(vehicleAssets) {
                   <div class="mono small muted">${escapeHtml(a.blenderName)}${updatedMeta}</div>
                 </div>
               </label>
-              <button class="${stInfo.cls}" data-asset-status="${escapeHtml(a.id)}" title="Клик — переключить этап" style="cursor:pointer;border:none;flex-shrink:0;">
+              <button class="${stInfo.cls}" data-asset-status="${escapeHtml(storeKey)}" title="Клик — переключить этап" style="cursor:pointer;border:none;flex-shrink:0;">
                 ${escapeHtml(stInfo.label)}
               </button>
             </div>
@@ -103,11 +144,12 @@ function buildAssetsContent(vehicleAssets) {
     : `<div class="card small muted">По текущему фильтру ассетов нет.</div>`;
 
   return `
+    ${vehicleSelectorHtml}
     <div class="card mb-1">
       <div class="flex-between mb-1" style="flex-wrap:wrap;gap:0.5rem;">
         <div>
-          <strong>Эталон: ${escapeHtml(meta.referenceVehicle)}</strong>
-          <div class="small muted">${escapeHtml(meta.dimensionsText)}</div>
+          <strong>${escapeHtml(car.name)}</strong>
+          <div class="small muted">${escapeHtml(car.dimensionsText || '')}</div>
         </div>
         <div class="flex-gap">
           <span class="badge badge-green">Готово: ${readyCount}/${assets.length} (${donePct}%)</span>
@@ -116,7 +158,7 @@ function buildAssetsContent(vehicleAssets) {
       </div>
 
       <div class="bar-label small">
-        <span class="muted">Прогресс готовности 3D-ассетов</span>
+        <span class="muted">Прогресс готовности 3D-ассетов (${escapeHtml(car.shortName || car.name)})</span>
         <span class="mono">${readyCount} / ${assets.length} (${donePct}%)</span>
       </div>
       <div class="bar-track mb-1" style="height:8px;">
@@ -124,17 +166,17 @@ function buildAssetsContent(vehicleAssets) {
       </div>
 
       <div class="bar-label small">
-        <span class="muted">Бюджет стоковой сборки (с 5 колёсами и салоном)</span>
-        <span class="mono">${fmt(stockMin)}–${fmt(stockMax)} / ${fmt(meta.budgetMax)} tris (${budgetPct}%)</span>
+        <span class="muted">Бюджет сборки (с колёсами и салоном)</span>
+        <span class="mono">${fmt(stockMin)}–${fmt(stockMax)} / ${fmt(car.budgetMax)} tris (${budgetPct}%)</span>
       </div>
       <div class="bar-track mb-1" style="height:8px;">
         <div class="bar-fill" style="width:${budgetPct}%;background:${budgetPct <= 100 ? 'var(--cyan)' : 'var(--accent)'};"></div>
       </div>
 
-      <div class="small mono muted mb-1">Экспорт: ${escapeHtml(meta.exportPreset)}</div>
+      <div class="small mono muted mb-1">Экспорт: ${escapeHtml(car.exportPreset || '')}</div>
       <div class="flex-gap" style="flex-wrap:wrap;">
         <span class="small muted">Пул материалов (SRP Batcher):</span>
-        ${meta.sharedMaterials.map(m => `<span class="badge mono">${escapeHtml(m)}</span>`).join('')}
+        ${(car.sharedMaterials || []).map(m => `<span class="badge mono">${escapeHtml(m)}</span>`).join('')}
       </div>
     </div>
 
@@ -161,7 +203,8 @@ function buildAssetsContent(vehicleAssets) {
 
 export function renderVehiclesBlock(container, data) {
   const { gdd, vehicleAssets } = data;
-  const assetsCount = vehicleAssets?.assets?.length || 0;
+  const vehicles = getVehiclesList(vehicleAssets);
+  const totalAssetsCount = vehicles.reduce((s, v) => s + (v.assets?.length || 0), 0);
 
   let content = '';
   if (activeSubTab === 'trailers') {
@@ -180,7 +223,7 @@ export function renderVehiclesBlock(container, data) {
           <div class="pill-group">
             <button class="pill ${activeSubTab === 'trailers' ? 'active' : ''}" data-vtab="trailers">Прицепы базы (${gdd.trailers.length})</button>
             <button class="pill ${activeSubTab === 'chassis' ? 'active' : ''}" data-vtab="chassis">Кузова разведчиков (${gdd.chassis.length})</button>
-            <button class="pill ${activeSubTab === 'assets' ? 'active' : ''}" data-vtab="assets">3D-ассеты (${assetsCount})</button>
+            <button class="pill ${activeSubTab === 'assets' ? 'active' : ''}" data-vtab="assets">3D-ассеты (${totalAssetsCount})</button>
           </div>
         </div>${content}
       </section>
@@ -195,6 +238,14 @@ export function renderVehiclesBlock(container, data) {
 
   container.querySelectorAll('[data-vtab]').forEach(b =>
     b.addEventListener('click', () => { activeSubTab = b.dataset.vtab; renderVehiclesBlock(container, data); })
+  );
+
+  container.querySelectorAll('[data-vcar]').forEach(b =>
+    b.addEventListener('click', () => {
+      activeVehicleId = b.dataset.vcar;
+      activeAssetCat = 'all';
+      renderVehiclesBlock(container, data);
+    })
   );
 
   container.querySelectorAll('[data-acat]').forEach(b =>
