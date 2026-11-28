@@ -9,11 +9,12 @@ import { renderAnomaliesBlock } from './blocks/anomalies.js';
 import { renderStoryBlock } from './blocks/story.js';
 import { renderRoadmapBlock } from './blocks/roadmap.js';
 
+
 const RENDERERS = {
   overview: renderOverviewBlock, vehicles: renderVehiclesBlock, craft: renderCraftBlock,
   anomalies: renderAnomaliesBlock, story: renderStoryBlock, roadmap: renderRoadmapBlock
 };
-let appData = { gdd: null, roadmap: null };
+let appData = { gdd: null, roadmap: null, vehicleAssets: null };
 let currentRoute = 'overview';
 
 const getRoute = () => { const r = (window.location.hash || '#overview').replace('#', '').trim(); return RENDERERS[r] ? r : 'overview'; };
@@ -42,10 +43,17 @@ function renderCurrentBlock() {
   if (root && appData.gdd && appData.roadmap) RENDERERS[currentRoute](root, appData);
 }
 
+// В функции bootstrap():
 async function bootstrap() {
   try {
-    const [gRes, rRes] = await Promise.all([fetch('./data/gdd-data.json'), fetch('./data/roadmap-data.json')]);
-    appData.gdd = await gRes.json(); appData.roadmap = await rRes.json();
+    const [gRes, rRes, aRes] = await Promise.all([
+      fetch('./data/gdd-data.json'),
+      fetch('./data/roadmap-data.json'),
+      fetch('./data/vehicle-assets.json')
+    ]);
+    appData.gdd = await gRes.json();
+    appData.roadmap = await rRes.json();
+    appData.vehicleAssets = await aRes.json();
   } catch (err) {
     document.getElementById('app-root').innerHTML = `<div class="block"><h3>Запустите через HTTP-сервер</h3><p class="muted">Браузер блокирует <code>fetch()</code> для JSON через <code>file://</code>. Используйте GitHub Pages, Live Server или <code>python -m http.server 8080</code>.</p></div>`;
     return;
